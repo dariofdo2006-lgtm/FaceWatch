@@ -1,0 +1,28 @@
+# Environment & secrets
+.env
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime & user data artifacts
+logs/
+*.db
+*.db-journal
+encodings.pkl
+snapshots/*
+!snapshots/.gitkeep
+known/*
+!known/.gitkeep
+alert_queue/
+backups/
+data/
+Ultralytics/
+datasets/
+weights/
+runs/
+*.pt
+*.csv
