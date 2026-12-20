@@ -181,9 +181,10 @@ def test_end_to_end_sample_video_integration(
     assert len(attendance_rows) == 1
     assert attendance_rows[0]["name"] == "Alice"
 
-    # Visitor rows logged for Alice (x2), Unknown (x1), and spoof (x1).
+    # Cooldown deduplicates repeat Alice visit on frame 1:
+    # 3 visitor rows expected: Alice (x1), Unknown (x1), and spoof (x1).
     visitors = db.get_visitors(db_path=db_file)
-    assert len(visitors) == 4
+    assert len(visitors) == 3
     names = {v["name"] for v in visitors}
     assert names == {"Alice", "Unknown", "Unknown (spoof)"}
     for v in visitors:

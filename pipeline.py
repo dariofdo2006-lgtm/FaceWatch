@@ -22,11 +22,27 @@ import recognizer
 logger = logging.getLogger("facewatch.pipeline")
 
 _default_smoother = recognizer.TemporalSmoother(window_size=5)
+_last_visit_ts: dict[str, float] = {}
 
 
 def reset_smoother() -> None:
-    """Reset the module-level temporal smoother (intended for tests)."""
+    """Reset temporal smoother and visit cooldowns (intended for tests)."""
     _default_smoother.reset()
+    _last_visit_ts.clear()
+
+
+def _should_log_visit(key: str, ts: datetime, cooldown_sec: int) -> bool:
+    """Return True if `key` has not been logged within `cooldown_sec`."""
+    if cooldown_sec <= 0:
+        return True
+    ts_epoch = ts.timestamp()
+    last_epoch = _last_visit_ts.get(key)
+    if last_epoch is not None and 0.0 <= (ts_epoch - last_epoch) < float(
+        cooldown_sec
+    ):
+        return False
+    _last_visit_ts[key] = ts_epoch
+    return True
 
 
 def _sanitize_filename(value: str) -> str:
@@ -209,14 +225,19 @@ def process_frame(
             continue
 
         if live is False:
-            snap_path = _save_snapshot(
-                frame,
-                box4,
-                "Possible spoof",
-                event_ts,
-                idx,
-                snapshots_dir=snapshots_dir,
+            should_log = _should_log_visit(
+                "spoof", event_ts, settings.alert_cooldown_sec
             )
+            snap_path: Path | None = None
+            if should_log:
+                snap_path = _save_snapshot(
+                    frame,
+                    box4,
+                    "Possible spoof",
+                    event_ts,
+                    idx,
+                    snapshots_dir=snapshots_dir,
+                )
             alert_sent = False
             try:
                 alert_sent = alerts.send_alert(
@@ -226,12 +247,13 @@ def process_frame(
                 logger.error("Spoof alert failed: %s", exc)
 
             visit_id: int | None = None
-            try:
-                visit_id = db.log_visit(
-                    "Unknown (spoof)", event_ts, snap_path, False
-                )
-            except Exception as exc:
-                logger.error("DB log_visit failed for spoof: %s", exc)
+            if should_log and snap_path is not None:
+                try:
+                    visit_id = db.log_visit(
+                        "Unknown (spoof)", event_ts, snap_path, False
+                    )
+                except Exception as exc:
+                    logger.error("DB log_visit failed for spoof: %s", exc)
 
             results.append(
                 {
@@ -247,7 +269,9 @@ def process_frame(
                     "visit_id": visit_id,
                     "unknown_count": 0,
                     "repeat_alert": False,
-                    "snapshot_path": str(snap_path),
+                    "snapshot_path": (
+                        str(snap_path) if snap_path is not None else ""
+                    ),
                     "people_count": len(people_boxes),
                 }
             )
@@ -261,14 +285,29 @@ def process_frame(
         is_known = final_name != "Unknown"
         kind = "known" if is_known else "unknown"
 
-        snap_path = _save_snapshot(
-            frame,
-            box4,
-            final_name,
-            event_ts,
-            idx,
-            snapshots_dir=snapshots_dir,
+        emb_key: str | None = None
+        if is_known:
+            visit_key = f"known:{final_name.lower()}"
+        else:
+            try:
+                emb_key = db.make_embedding_key(embeddings[idx])
+                visit_key = f"unknown:{emb_key}"
+            except Exception:
+                visit_key = "unknown"
+
+        should_log = _should_log_visit(
+            visit_key, event_ts, settings.alert_cooldown_sec
         )
+        snap_path = None
+        if should_log:
+            snap_path = _save_snapshot(
+                frame,
+                box4,
+                final_name,
+                event_ts,
+                idx,
+                snapshots_dir=snapshots_dir,
+            )
 
         alert_sent = False
         try:
@@ -290,18 +329,27 @@ def process_frame(
                 logger.error(
                     "DB mark_attendance failed for %r: %s", final_name, exc
                 )
-            try:
-                visit_id = db.log_visit(final_name, event_ts, snap_path, True)
-            except Exception as exc:
-                logger.error("DB log_visit failed for %r: %s", final_name, exc)
+            if should_log and snap_path is not None:
+                try:
+                    visit_id = db.log_visit(
+                        final_name, event_ts, snap_path, True
+                    )
+                except Exception as exc:
+                    logger.error(
+                        "DB log_visit failed for %r: %s", final_name, exc
+                    )
         else:
-            try:
-                visit_id = db.log_visit("Unknown", event_ts, snap_path, False)
-            except Exception as exc:
-                logger.error("DB log_visit failed for Unknown: %s", exc)
+            if should_log and snap_path is not None:
+                try:
+                    visit_id = db.log_visit(
+                        "Unknown", event_ts, snap_path, False
+                    )
+                except Exception as exc:
+                    logger.error("DB log_visit failed for Unknown: %s", exc)
 
             try:
-                emb_key = db.make_embedding_key(embeddings[idx])
+                if emb_key is None:
+                    emb_key = db.make_embedding_key(embeddings[idx])
                 db.record_unknown_face(emb_key, event_ts)
                 unknown_count = db.unknown_seen_count(
                     emb_key, unknown_days, reference_ts=event_ts
@@ -333,7 +381,9 @@ def process_frame(
                 "visit_id": visit_id,
                 "unknown_count": unknown_count,
                 "repeat_alert": repeat_alert,
-                "snapshot_path": str(snap_path),
+                "snapshot_path": (
+                    str(snap_path) if snap_path is not None else ""
+                ),
                 "people_count": len(people_boxes),
             }
         )
